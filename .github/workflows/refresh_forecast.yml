@@ -37,6 +37,26 @@ jobs:
       - name: Generate v3.2 predictions
         run: python src/forecast/predict_master_forecast_v3_2.py
 
+      - name: Record successful forecast refresh
+        run: |
+          python - <<'PY'
+          import csv
+          import json
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          directory = Path("data/processed")
+          with (directory / "master_forecast_condition_predictions_v3_2.csv").open(newline="") as file:
+              first_date = min(row["date"] for row in csv.DictReader(file))
+          metadata = {
+              "first_forecast_date": first_date,
+              "refreshed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+          }
+          (directory / "forecast_refresh.json").write_text(
+              json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
+          )
+          PY
+
       - name: Commit refreshed dashboard data
         run: |
           git config user.name "github-actions[bot]"
@@ -44,6 +64,7 @@ jobs:
 
           git add data/raw/master_trail_forecast.csv
           git add data/processed/master_forecast_condition_predictions_v3_2.csv
+          git add data/processed/forecast_refresh.json
 
           if git diff --cached --quiet; then
             echo "No forecast changes to commit."

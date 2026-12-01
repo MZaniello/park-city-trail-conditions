@@ -1,5 +1,6 @@
 from pathlib import Path
 from datetime import datetime
+from html import escape
 from zoneinfo import ZoneInfo
 
 import gspread
@@ -8,6 +9,8 @@ import pandas as pd
 import streamlit as st
 from google.oauth2.service_account import Credentials
 
+from dashboard_style import render_brand
+from forecast_freshness import forecast_status
 
 # ============================================================
 # APP SETTINGS
@@ -85,19 +88,19 @@ def get_data_paths():
 
 def weather_code_info(
     code,
-    precipitation=0.0,
+    precipitation=None,
 ):
     try:
         code = int(code)
     except Exception:
-        return "🌡️", "Forecast"
+        return "🌡️", "Weather unavailable"
 
     try:
         precipitation = float(
             precipitation
         )
     except Exception:
-        precipitation = 0.0
+        precipitation = float("nan")
 
     # Open-Meteo can classify a day as drizzle even when the daily
     # accumulation is tiny. For a rider-facing forecast, avoid making
@@ -1474,7 +1477,7 @@ def inject_css():
 # ============================================================
 
 @st.cache_data(show_spinner=False)
-def load_prediction_data():
+def load_prediction_data(file_version=None):
     prediction_path, _, _ = get_data_paths()
 
     if not prediction_path.exists():
@@ -1491,7 +1494,7 @@ def load_prediction_data():
 
 
 @st.cache_data(show_spinner=False)
-def load_raw_forecast():
+def load_raw_forecast(file_version=None):
     _, raw_forecast_path, _ = get_data_paths()
 
     if not raw_forecast_path.exists():
@@ -1651,9 +1654,7 @@ def load_reports():
         ]
 
     except Exception:
-        return pd.DataFrame(
-            columns=columns
-        )
+        return None
 
 
 def save_report(
@@ -1960,9 +1961,25 @@ def render_static_score_chart(
     )
 
 
-def render_weather_card(
-    trail_data,
-):
+def render_current_weather(current, is_today):
+    date = pd.Timestamp(current["date"]).strftime("%b %d")
+    icon, label = weather_code_info(
+        current.get("weather_code"), current.get("precipitation_sum")
+    )
+    high = safe_number(current.get("temperature_2m_max"), 0)
+    low = safe_number(current.get("temperature_2m_min"), 0)
+    precipitation = safe_number(current.get("precipitation_sum"), 2)
+    heading = "Today’s weather" if is_today else f"Weather for {date}"
+    st.markdown(
+        f'<div class="trail-weather"><h3>{heading}</h3>'
+        f'<p><span aria-hidden="true">{icon}</span> {label}</p>'
+        f'<p class="weather-reading">High {high} °F · Low {low} °F</p>'
+        f'<p>Precipitation {precipitation} in</p></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def render_weather_card(trail_data, is_today):
     ordered = (
         trail_data
         .sort_values("date")
@@ -1974,15 +1991,9 @@ def render_weather_card(
     with st.container(
         border=True,
     ):
-        weather_columns = st.columns(
-            len(ordered),
-            gap="small",
-        )
+        cards = []
 
-        for column, (_, row) in zip(
-            weather_columns,
-            ordered.iterrows(),
-        ):
+        for _, row in ordered.iterrows():
             icon, label = weather_code_info(
                 row.get("weather_code"),
                 row.get("precipitation_sum"),
@@ -2007,20 +2018,21 @@ def render_weather_card(
                 2,
             )
 
-            with column:
-                st.markdown(
-                    (
-                        '<div class="weather-native-card">'
-                        f'<div class="weather-day-name">{date.strftime("%a")}</div>'
-                        f'<div class="weather-icon">{icon}</div>'
-                        f'<div class="weather-high">{high}°</div>'
-                        f'<div class="weather-low">{low}°</div>'
-                        f'<div class="weather-rain">💧 {rain} in</div>'
-                        f'<div class="weather-name">{label}</div>'
-                        '</div>'
-                    ),
-                    unsafe_allow_html=True,
-                )
+            cards.append(
+                '<div class="weather-native-card">'
+                f'<div class="weather-day-name">{date:%a %d}</div>'
+                f'<div class="weather-icon" aria-hidden="true">{icon}</div>'
+                f'<div class="weather-high">High {high} °F</div>'
+                f'<div class="weather-low">Low {low} °F</div>'
+                f'<div class="weather-rain">{rain} in precip.</div>'
+                f'<div class="weather-name">{label}</div>'
+                '</div>'
+            )
+
+        st.markdown(
+            '<div class="weather-grid">' + "".join(cards) + '</div>',
+            unsafe_allow_html=True,
+        )
 
         stat_cols = st.columns(
             4,
@@ -2029,15 +2041,15 @@ def render_weather_card(
 
         stat_values = [
             (
-                "Today rain",
+                "Today precip." if is_today else f'{current["date"]:%b %d} precip.',
                 f'{safe_number(current.get("precip_1d"), 2)} in',
             ),
             (
-                "3-day rain",
+                "3-day precip.",
                 f'{safe_number(current.get("precip_3d"), 2)} in',
             ),
             (
-                "7-day rain",
+                "7-day precip.",
                 f'{safe_number(current.get("precip_7d"), 2)} in',
             ),
             (
@@ -2320,7 +2332,7 @@ def render_reports_page(
     st.markdown(
         (
             '<div class="glass-card report-card">'
-            f'<div class="report-title">Model forecast · {selected_trail}</div>'
+        f'<div class="report-title">Model forecast · {escape(selected_trail)} · {current["date"]:%b %d}</div>'
             '<div style="display:flex;gap:.45rem;align-items:center;flex-wrap:wrap;margin-top:.55rem;">'
             f'<span class="tag {class_name(current["surface_state"])}">{current["surface_state"]}</span>'
             f'<span class="tag {class_name(current["rideability"])}">{current["rideability"]}</span>'
@@ -2379,12 +2391,9 @@ def render_reports_page(
                 f"{condition}"
             )
 
-        except Exception as error:
+        except Exception:
             st.error(
                 "The report could not be saved."
-            )
-            st.exception(
-                error
             )
 
     st.markdown(
@@ -2393,6 +2402,10 @@ def render_reports_page(
     )
 
     reports = load_reports()
+
+    if reports is None:
+        st.warning("Recent rider reports are temporarily unavailable.")
+        return
 
     if reports.empty:
         st.caption(
@@ -2451,10 +2464,10 @@ def render_reports_page(
         st.markdown(
             (
                 '<div class="glass-card report-card">'
-                f'<div class="report-title">{title}</div>'
-                f'<div style="margin-top:.35rem;"><span class="tag {class_name(condition_text)}">{condition_text}</span></div>'
-                f'<div class="report-meta">{report.get("date","")} · {report.get("time","")} · {str(report.get("source","")).title()}</div>'
-                f'<div class="report-copy">{notes_text if notes_text else "No notes provided."}</div>'
+                f'<div class="report-title">{escape(title)}</div>'
+                f'<div style="margin-top:.35rem;"><span class="tag {escape(class_name(condition_text), quote=True)}">{escape(condition_text)}</span></div>'
+                f'<div class="report-meta">{escape(str(report.get("date", "")))} · {escape(str(report.get("time", "")))} · {escape(str(report.get("source", "")).title())}</div>'
+                f'<div class="report-copy">{escape(notes_text) if notes_text else "No notes provided."}</div>'
                 '</div>'
             ),
             unsafe_allow_html=True,
@@ -2472,18 +2485,20 @@ def main():
         ),
         page_icon="🚵",
         layout="wide",
-        initial_sidebar_state="expanded",
+        initial_sidebar_state="collapsed",
     )
 
     inject_css()
+    render_brand()
 
     try:
+        prediction_path, raw_path, _ = get_data_paths()
         predictions = (
-            load_prediction_data()
+            load_prediction_data(prediction_path.stat().st_mtime_ns)
         )
 
         raw_forecast = (
-            load_raw_forecast()
+            load_raw_forecast(raw_path.stat().st_mtime_ns)
         )
 
         forecast = (
@@ -2514,15 +2529,37 @@ def main():
         .unique()
     )
 
-    first_date = pd.Timestamp(
-        forecast_dates[0]
+    if not forecast_dates:
+        st.warning("No forecast dates are available.")
+        st.stop()
+
+    first_date = pd.Timestamp(forecast_dates[0])
+    refreshed_at, stale = forecast_status(
+        first_date.date(),
+        pd.Timestamp(forecast_dates[-1]).date(),
+        prediction_path.with_name("forecast_refresh.json"),
     )
+    local_today = datetime.now(PARK_CITY_TIMEZONE).date()
+    active_date = next(
+        (pd.Timestamp(day) for day in forecast_dates if pd.Timestamp(day).date() == local_today),
+        first_date,
+    )
+    is_today = active_date.date() == local_today
+    if stale:
+        st.warning(
+            "Stale forecast. The latest available data may differ from current trail conditions."
+        )
+    if refreshed_at is not None:
+        local_refresh = refreshed_at.astimezone(PARK_CITY_TIMEZONE)
+        st.caption(f"Forecast refreshed {local_refresh:%b %d, %Y at %I:%M %p %Z}")
+    else:
+        st.caption(f"Forecast starts {first_date:%b %d, %Y} · Refresh time unavailable")
 
     today_data = forecast[
         forecast[
             "date"
         ]
-        == first_date
+        == active_date
     ].copy()
 
     zones = sorted(
@@ -2570,113 +2607,34 @@ def main():
         ] = all_trails[0]
 
     # --------------------------------------------------------
-    # SIDEBAR
+    # NAVIGATION AND TRAIL PICKER
     # --------------------------------------------------------
 
-    with st.sidebar:
-        st.markdown(
-            """
-            <div class="brand">
-                <div class="brand-main">
-                    <span class="brand-mark">△</span>
-                    PARK CITY
-                </div>
-                <div class="brand-sub">
-                    Trail Conditions
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        st.markdown(
-            '<div class="nav-label">Navigate</div>',
-            unsafe_allow_html=True,
-        )
-
+    with st.container(key="trail_navigation"):
         st.radio(
-            "Navigation",
-            [
-                "Explore",
-                "Reports",
-            ],
-            key="active_page",
-            label_visibility="collapsed",
+            "Navigation", ["Explore", "Reports"], key="active_page",
+            horizontal=True, label_visibility="collapsed",
         )
+        trail_column, zone_column = st.columns([2, 1], gap="small")
+        zone_options = ["All zones"] + zones
+        if st.session_state.selected_zone not in zone_options:
+            st.session_state.selected_zone = "All zones"
+        with zone_column:
+            zone_choice = st.selectbox("Zone", zone_options, key="selected_zone")
 
-        st.markdown(
-            '<div class="nav-label">Select location</div>',
-            unsafe_allow_html=True,
-        )
-
-        zone_options = (
-            ["All zones"]
-            + zones
-        )
-
-        if (
-            st.session_state[
-                "selected_zone"
-            ]
-            not in zone_options
-        ):
-            st.session_state[
-                "selected_zone"
-            ] = "All zones"
-
-        zone_choice = st.selectbox(
-            "Zone",
-            zone_options,
-            key="selected_zone",
-        )
-
-        if (
-            zone_choice
-            == "All zones"
-        ):
-            trail_options = (
-                all_trails
-            )
-
-        else:
+        trail_options = all_trails
+        if zone_choice != "All zones":
             trail_options = sorted(
-                forecast[
-                    forecast[
-                        "final_area"
-                    ]
-                    == zone_choice
-                ][
-                    "trail_name"
-                ]
-                .dropna()
-                .astype(str)
-                .unique()
-                .tolist()
+                forecast.loc[forecast["final_area"] == zone_choice, "trail_name"]
+                .dropna().astype(str).unique()
             )
-
-        if (
-            st.session_state[
-                "selected_trail"
-            ]
-            not in trail_options
-        ):
-            st.session_state[
-                "selected_trail"
-            ] = trail_options[0]
-
-        selected_trail = (
-            st.selectbox(
-                "Trail",
-                trail_options,
-                key="selected_trail",
-            )
-        )
-
-        st.divider()
-
-        st.caption(
-            "Weather + terrain + rider reports"
-        )
+        if not trail_options:
+            st.warning("No trails are available for this zone.")
+            st.stop()
+        if st.session_state.selected_trail not in trail_options:
+            st.session_state.selected_trail = trail_options[0]
+        with trail_column:
+            selected_trail = st.selectbox("Search or select a trail", trail_options, key="selected_trail")
 
     # --------------------------------------------------------
     # SELECTED TRAIL DATA
@@ -2697,10 +2655,9 @@ def main():
         )
     )
 
-    current = (
-        trail_data
-        .iloc[0]
-    )
+    selected_day = trail_data[trail_data["date"] == active_date]
+    current = (selected_day if not selected_day.empty else trail_data).iloc[0]
+    trail_is_today = current["date"].date() == local_today
 
     if (
         st.session_state[
@@ -2714,8 +2671,6 @@ def main():
             current,
         )
         st.stop()
-
-    reports = load_reports()
 
     # --------------------------------------------------------
     # HEADER
@@ -2733,7 +2688,7 @@ def main():
     st.markdown(
         (
             '<div class="trail-title">'
-            f'{selected_trail}'
+            f'{escape(selected_trail)}'
             '</div>'
         ),
         unsafe_allow_html=True,
@@ -2750,7 +2705,7 @@ def main():
     )
 
     # --------------------------------------------------------
-    # HERO ROW — MATCHED SCORE + GRAPH CARDS
+    # CURRENT CONDITIONS AND WEATHER
     # --------------------------------------------------------
 
     score = int(
@@ -2885,10 +2840,10 @@ def main():
             ].tolist()
         )
 
-    hero_left, hero_right = st.columns(
+    hero_left, hero_right = st.container(key="current_conditions").columns(
         [
-            .86,
-            1.14,
+            1.4,
+            1,
         ],
         gap="large",
     )
@@ -2900,17 +2855,17 @@ def main():
                 '<div class="score-grid">'
                 '<div class="score-ring">'
                 f'<div class="score-number">{score}</div>'
-                '<div class="score-denom">/100</div>'
+                '<div class="score-denom">out of 100</div>'
                 '</div>'
                 '<div>'
-                f'<span class="tag {class_name(surface)}">{surface}</span>'
+                f'<span class="condition-label">Surface</span><span class="tag {class_name(surface)}">{escape(surface)}</span>'
                 '<div style="height:.38rem;"></div>'
-                f'<span class="tag {class_name(rating)}">{rating}</span>'
+                f'<span class="condition-label">Rideability</span><span class="tag {class_name(rating)}">{escape(rating)}</span>'
                 '</div>'
                 '</div>'
                 '<div class="score-summary">'
                 f'<strong>{surface_description}</strong><br>'
-                f'{current["reason"]}'
+                f'{escape(str(current["reason"]))}'
                 '</div>'
                 '<div class="compact-trail-stats">'
                 '<div class="compact-stat">'
@@ -2928,6 +2883,9 @@ def main():
         )
 
     with hero_right:
+        render_current_weather(current, trail_is_today)
+
+    with st.container(key="condition_outlook"):
         with st.container(
             border=True,
         ):
@@ -2989,7 +2947,7 @@ def main():
     )
 
     render_weather_card(
-        trail_data
+        trail_data, trail_is_today and trail_data.iloc[0]["date"].date() == local_today
     )
 
     # --------------------------------------------------------
@@ -2997,7 +2955,7 @@ def main():
     # --------------------------------------------------------
 
     st.markdown(
-        '<div class="section-title ranking-title">Best riding today</div>',
+        f'<div class="section-title ranking-title">Best riding {"today" if is_today else f"for {active_date:%b %d}"}</div>',
         unsafe_allow_html=True,
     )
 
