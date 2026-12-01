@@ -25,6 +25,39 @@ Trails can be filtered by zone or compared through the rankings page.
 
 There's also a reporting system for recording actual trail conditions. Those observations will eventually become the labeled dataset for the machine-learning side of the project.
 
+## Run the dashboard
+
+```bash
+python -m pip install -r requirements.txt
+python -m streamlit run app/trail_conditions_dashboard.py
+```
+
+Use the existing Streamlit secrets configuration for Google Sheets when running
+the app locally. The standalone reporting and catalog review tools still run with
+`python -m streamlit run app/condition_report_app.py` and
+`python -m streamlit run app/trail_catalog_review_app.py`.
+
+| Workflow | Source and data | Dashboard location |
+| --- | --- | --- |
+| Search and filter trails | `main` in `app/trail_conditions_dashboard.py` reads the v3.2 predictions | Trail picker and zone filter at the top of Explore and Reports |
+| Read the selected trail’s estimate and terrain | v3.2 rideability and surface estimate plus `master_trail_topography_features.csv`, joined by trail name | Current conditions and terrain details in Explore |
+| Read weather and compare forecast days | `merge_display_weather` joins predictions with `master_trail_forecast.csv` by trail name and date. Temperatures are in °F and precipitation is in inches | Weather summary, seven-day rideability outlook and seven-day weather in Explore |
+| Compare trails | `render_rankings` ranks up to eight trails by rideability for the displayed day and zone | Best riding in Explore, with click-to-select results |
+| Submit and read observations | `save_report` appends the trail, observed surface, source, optional section and notes, and Park City timestamp to the configured Google Sheet | Reports |
+| Review catalog candidates | `app/trail_catalog_review_app.py` uses the local catalog review artifacts | Standalone catalog review |
+
+The **Refresh trail forecast** GitHub Actions workflow runs daily at 12:17 UTC.
+It downloads Open-Meteo data, builds forecast features, generates v3.2
+predictions and commits the two dashboard CSVs and a refresh timestamp together.
+It can also be started manually from the Actions tab. The dashboard labels a
+forecast stale after 48 hours or when it no longer covers the current Park City
+date. Older snapshots use the first forecast date at midnight in Park City for
+the age check and display that the refresh time is unavailable.
+
+The public Streamlit Community Cloud app updates when changes are pushed to
+its configured GitHub branch. Keep the entry point and Google Sheets secrets
+in that deployment.
+
 ## How it works
 
 At a high level, the pipeline looks like this:

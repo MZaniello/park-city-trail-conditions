@@ -737,9 +737,10 @@ def main():
     # HEADER
     # ---------------------------------------------------------
 
-    st.title(
-        "🚵 Park City Trail Conditions"
-    )
+    from dashboard_style import render_brand
+
+    render_brand()
+    st.title("Trail conditions and reports")
 
     st.caption(
         "Weather + terrain based trail "

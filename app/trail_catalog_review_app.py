@@ -468,9 +468,10 @@ def main():
     # HEADER
     # ---------------------------------------------------------
 
-    st.title(
-        "🚵 Trail Catalog Review"
-    )
+    from dashboard_style import render_brand
+
+    render_brand()
+    st.title("Trail catalog review")
 
     st.caption(
         "Review ambiguous OSM trails for the "
